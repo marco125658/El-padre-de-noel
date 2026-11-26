@@ -1,0 +1,4 @@
+Déposez ici les photos (jpg, png ou webp) :
+- une par personne, nommée avec le prénom en minuscules, sans accent : lucas.jpg, clotilde.jpg, manon.png, ...
+- banniere.jpg : image du haut de la page (optionnelle)
+Sans photo, le site affiche l'initiale du prénom.
