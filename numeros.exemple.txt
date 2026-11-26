@@ -1,0 +1,7 @@
+# Copie ce fichier en "numeros.txt" et remplace les exemples.
+# Une ligne par personne : Prénom;numéro
+Lucas;06 12 34 56 78
+Clotilde;+33 6 98 76 54 32
+
+# Code PIN maître : ouvre n'importe quel compte (mot de passe oublié). À changer !
+PIN_MAITRE;0000

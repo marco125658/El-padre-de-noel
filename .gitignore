@@ -1,0 +1,6 @@
+# Données privées : ne jamais mettre sur GitHub
+numeros.txt
+data.json
+accounts.json
+messages.json
+.DS_Store
