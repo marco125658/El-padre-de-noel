@@ -123,6 +123,11 @@ def reply(res, code, obj)
   res.body = JSON.generate(obj)
 end
 
+# Les questions ajoutées sont anonymes : on n'indique jamais l'auteur, seulement si c'est la sienne
+def custom_for(name)
+  ($state["custom_questions"] || []).map { |q| { "id" => q["id"], "text" => q["text"], "mine" => q["author"] == name } }
+end
+
 def safe_choices(giver)
   names = $state["names"]; draws = $state["draws"]
   taken = draws.values
@@ -261,14 +266,6 @@ route(server, "/api/draw") do |req, res, user|
   reply(res, 200, { result: $state["draws"][name], fresh: true })
 end
 
-route(server, "/api/reset", auth: false) do |req, res, _|
-  d = body_json(req)
-  next reply(res, 403, { error: "Code organisateur incorrect." }) unless d["code"].to_s == $state["code"].to_s
-  $state = { "names" => [], "draws" => {}, "answers" => {}, "custom_questions" => [], "code" => "" }
-  save
-  reply(res, 200, { ok: true })
-end
-
 # ---------- Questionnaire (indépendant du tirage, une fiche par personne, visible par elle seule) ----------
 route(server, "/api/answers") do |req, res, user|
   $state["answers"] ||= {}
@@ -281,7 +278,7 @@ route(server, "/api/answers") do |req, res, user|
     save
     reply(res, 200, { ok: true })
   else
-    reply(res, 200, { answers: $state["answers"][name] || {}, custom: $state["custom_questions"] })
+    reply(res, 200, { answers: $state["answers"][name] || {}, custom: custom_for(name) })
   end
 end
 
@@ -298,7 +295,7 @@ route(server, "/api/myquestion") do |req, res, user|
     $state["custom_questions"] << { "id" => "u#{n}", "author" => user[:name], "text" => text }
   end
   save
-  reply(res, 200, { ok: true, custom: $state["custom_questions"] })
+  reply(res, 200, { ok: true, custom: custom_for(user[:name]) })
 end
 
 # ---------- Souvenirs ----------
@@ -338,6 +335,58 @@ route(server, "/api/messages") do |req, res, user|
   else
     reply(res, 200, { messages: $messages })
   end
+end
+
+# ---------- Page admin : accessible seulement en tapant /admin dans l'adresse (aucun bouton) ----------
+# Protégée par le code PIN maître (numeros.txt). Le code n'est jamais mis dans l'adresse.
+ADMIN_HTML = File.join(DIR, "admin.html")
+BASE_QUESTIONS = { "q6" => "Le meilleur moment du master", "q7" => "Le pire moment", "q8" => "Le moment le plus drôle" }
+
+server.mount_proc("/admin") do |req, res|
+  res["Content-Type"] = "text/html; charset=utf-8"
+  res["Cache-Control"] = "no-store"
+  res["X-Robots-Tag"] = "noindex"
+  res.body = File.exist?(ADMIN_HTML) ? File.read(ADMIN_HTML) : "admin.html introuvable"
+end
+
+route(server, "/api/admin", auth: false) do |req, res, _|
+  next reply(res, 405, { error: "POST uniquement." }) unless req.request_method == "POST"
+  ip = "admin:#{req.peeraddr[3]}"
+  next reply(res, 429, { error: "Trop d'essais, réessaie dans une minute." }) if locked?(ip)
+  _allowed, master = read_numbers
+  pin = body_json(req)["pin"].to_s
+  unless master && !master.empty? && same?(pin, master)
+    fail!(ip)
+    next reply(res, 403, { error: "Code incorrect." })
+  end
+  clear_fails(ip)
+
+  names   = $state["names"]
+  draws   = $state["draws"]
+  answers = $state["answers"] || {}
+  custom  = $state["custom_questions"] || []
+  accounts = $acc["accounts"].values.map { |a| a["name"] }
+  filled = ->(n) { (answers[n] || {}).values.count { |v| !v.to_s.strip.empty? } }
+  people = names.map do |n|
+    { name: n, account: accounts.include?(n), drew: draws.key?(n), gives_to: draws[n],
+      receives_from: draws.key(n), answers_filled: filled.call(n) }
+  end
+  questions = BASE_QUESTIONS.map { |id, label| { id: id, label: label } } +
+              custom.map { |q| { id: q["id"], label: q["text"] } }
+  photos = Dir.glob(File.join(DIR, "photos", "souvenirs", "*.{jpg,jpeg,png,webp}")).map { |f| File.basename(f) }
+  msgs = $messages.values.flatten
+  reply(res, 200, {
+    stats: {
+      participants: names.size, drawn: draws.size, remaining: names.size - draws.size,
+      accounts: accounts.uniq.size, questionnaires: names.count { |n| filled.call(n) > 0 },
+      custom_questions: custom.size, photos: photos.size, photos_uploaded: photos.count { |p| p.start_with?("u") },
+      messages: msgs.size, authorized_numbers: read_numbers[0].size,
+      test_mode: TEST_MODE
+    },
+    people: people,
+    questions: questions,
+    answers: names.map { |n| { name: n, answers: answers[n] || {} } }
+  })
 end
 
 puts "Secret Santa lancé !"

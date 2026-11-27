@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Admin</title>
+<style>
+  :root { --muted:rgba(255,255,255,.62); --glass:rgba(255,255,255,.12); --stroke:rgba(255,255,255,.28); --blur:blur(24px) saturate(170%);
+          --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif; --ok:#32d74b; --no:#ff453a; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; font-family:var(--font); color:#fff; background:#0b0b1a; -webkit-font-smoothing:antialiased; }
+  body::before, body::after { content:""; position:fixed; border-radius:50%; filter:blur(80px); opacity:.55; z-index:0; }
+  body::before { width:60vmax; height:60vmax; background:#ff3b30; top:-25vmax; left:-20vmax; }
+  body::after  { width:55vmax; height:55vmax; background:#bf5af2; bottom:-25vmax; right:-20vmax; }
+  main { position:relative; z-index:1; max-width:880px; margin:0 auto; padding:28px 16px 60px; }
+  h1 { margin:0 0 4px; font-size:1.8rem; letter-spacing:-.02em; }
+  h2 { margin:30px 0 10px; font-size:1.1rem; }
+  .sub { color:var(--muted); margin:0 0 20px; }
+  .glass { background:var(--glass); border:1px solid var(--stroke); border-radius:22px; -webkit-backdrop-filter:var(--blur); backdrop-filter:var(--blur);
+           box-shadow:inset 0 1px 0 rgba(255,255,255,.3), 0 12px 36px rgba(0,0,0,.3); padding:18px; }
+  input, button { font:inherit; color:#fff; }
+  input { width:100%; padding:13px 16px; border-radius:14px; border:1px solid var(--stroke); background:rgba(255,255,255,.1); outline:none; }
+  button { cursor:pointer; padding:12px 18px; border-radius:14px; border:1px solid var(--stroke); background:rgba(255,255,255,.18); font-weight:600; }
+  #login { max-width:360px; margin:18vh auto 0; text-align:center; }
+  #login input { margin:14px 0 10px; text-align:center; letter-spacing:.2em; }
+  #err { color:var(--no); min-height:1.3em; margin:8px 0 0; font-size:.9rem; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; }
+  .stat { padding:14px; border-radius:18px; background:rgba(255,255,255,.08); border:1px solid var(--stroke); }
+  .stat b { display:block; font-size:1.6rem; }
+  .stat span { color:var(--muted); font-size:.82rem; }
+  table { width:100%; border-collapse:collapse; font-size:.95rem; }
+  th, td { text-align:left; padding:10px 8px; border-top:1px solid var(--stroke); vertical-align:top; }
+  th { color:var(--muted); font-weight:500; border-top:0; font-size:.8rem; }
+  .yes { color:var(--ok); } .no { color:var(--no); } .mut { color:var(--muted); }
+  .q { margin:0 0 16px; } .q h4 { margin:0 0 6px; font-size:1rem; } .q .by { color:var(--muted); font-weight:400; font-size:.85rem; }
+  .q li { margin:4px 0; } .q ul { margin:0; padding-left:18px; }
+  .warn { background:rgba(255,159,10,.2); border:1px solid rgba(255,159,10,.5); border-radius:14px; padding:10px 14px; margin-bottom:14px; font-size:.9rem; }
+  .top { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+  .scroll { overflow-x:auto; }
+</style>
+</head>
+<body>
+<main>
+  <div id="login" class="glass">
+    <h1>Admin</h1>
+    <input id="pin" type="password" inputmode="numeric" placeholder="Code" autocomplete="off">
+    <button id="go" style="width:100%">Entrer</button>
+    <p id="err"></p>
+  </div>
+  <div id="app" hidden></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let pin = "";
+
+async function load() {
+  const r = await fetch("/api/admin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { $("err").textContent = d.error || "Erreur."; return false; }
+  render(d); return true;
+}
+
+function render(d) {
+  const s = d.stats, tick = v => v ? '<span class="yes">✓</span>' : '<span class="no">✗</span>';
+  const stat = (n, l) => `<div class="stat"><b>${esc(n)}</b><span>${esc(l)}</span></div>`;
+  $("login").hidden = true; $("app").hidden = false;
+  $("app").innerHTML = `
+    <div class="top"><div><h1>Admin</h1><p class="sub">Statistiques, tirages et questionnaires</p></div>
+      <button id="refresh">Actualiser</button></div>
+    ${s.test_mode ? '<div class="warn">⚠ Le serveur est en mode test (connexion sans numéro de téléphone).</div>' : ""}
+    <div class="grid">
+      ${stat(s.participants, "participants")}
+      ${stat(s.drawn + " / " + s.participants, "tirages faits")}
+      ${stat(s.remaining, "restent à tirer")}
+      ${stat(s.accounts, "comptes créés")}
+      ${stat(s.authorized_numbers, "numéros autorisés")}
+      ${stat(s.questionnaires, "questionnaires remplis")}
+      ${stat(s.custom_questions, "questions ajoutées")}
+      ${stat(s.photos, "photos (" + s.photos_uploaded + " envoyées)")}
+      ${stat(s.messages, "messages sur photos")}
+    </div>
+
+    <h2>Tirages</h2>
+    <div class="glass scroll"><table>
+      <tr><th>Personne</th><th>Compte</th><th>Offre un cadeau à</th><th>Reçoit de</th><th>Réponses</th></tr>
+      ${d.people.map(p => `<tr><td><b>${esc(p.name)}</b></td><td>${tick(p.account)}</td>
+        <td>${p.gives_to ? esc(p.gives_to) : '<span class="mut">pas encore tiré</span>'}</td>
+        <td>${p.receives_from ? esc(p.receives_from) : '<span class="mut">—</span>'}</td>
+        <td>${p.answers_filled}</td></tr>`).join("")}
+    </table></div>
+
+    <h2>Questionnaires</h2>
+    <div class="glass">
+      ${d.questions.map(q => `<div class="q"><h4>${esc(q.label)}</h4>
+        ${(() => {
+          const rows = d.answers.filter(a => (a.answers[q.id] || "").trim());
+          return rows.length ? `<ul>${rows.map(a => `<li><b>${esc(a.name)}</b> : ${esc(a.answers[q.id])}</li>`).join("")}</ul>` : '<span class="mut">Aucune réponse</span>';
+        })()}</div>`).join("")}
+    </div>`;
+  $("refresh").onclick = load;
+}
+
+async function enter() { pin = $("pin").value; $("err").textContent = ""; if (!pin) return; if (!(await load())) pin = ""; }
+$("go").onclick = enter;
+$("pin").onkeydown = e => { if (e.key === "Enter") enter(); };
+</script>
+</body>
+</html>
