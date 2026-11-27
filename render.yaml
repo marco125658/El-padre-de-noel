@@ -1,0 +1,19 @@
+# Déploiement sur Render (https://render.com) : New + > Blueprint, puis choisir ce dépôt.
+# Le disque persistant garde tirages, comptes et photos envoyées (il demande une offre payante "Starter").
+services:
+  - type: web
+    name: el-padre-de-noel
+    runtime: docker
+    plan: starter
+    healthCheckPath: /
+    disk:
+      name: donnees
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: NAMES
+        sync: false          # ex : Lucas,Clotilde,Manon,Capucine,Juliette,Blue,Loriane,Joyce,Luc
+      - key: NUMEROS
+        sync: false          # une ligne par personne "Prénom;numéro", séparées par | ex : Lucas;0612345678|Manon;0698765432
+      - key: PIN_MAITRE
+        sync: false          # code maître (ouvre tous les comptes et la page /admin)

@@ -9,10 +9,18 @@ require "securerandom"
 
 PORT = (ENV["PORT"] || 3000).to_i
 DIR  = File.dirname(File.expand_path(__FILE__))
-DATA = File.join(DIR, "data.json")          # participants, tirages, questionnaires
-MSG  = File.join(DIR, "messages.json")      # bulles de messages sur les photos
-ACC  = File.join(DIR, "accounts.json")      # comptes (code PIN haché) et sessions
-NUM  = File.join(DIR, "numeros.txt")        # numéros autorisés + code PIN maître
+# En ligne : DATA_DIR pointe vers un disque persistant (sinon tout est perdu à chaque redémarrage)
+DATA_DIR = File.expand_path(ENV["DATA_DIR"] || DIR)
+require "fileutils"
+FileUtils.mkdir_p(DATA_DIR)
+if DATA_DIR != DIR && !Dir.exist?(File.join(DATA_DIR, "photos"))   # 1er démarrage : copie des photos du dépôt
+  FileUtils.cp_r(File.join(DIR, "photos"), File.join(DATA_DIR, "photos")) if Dir.exist?(File.join(DIR, "photos"))
+end
+PHOTOS_DIR = File.join(DATA_DIR, "photos")
+DATA = File.join(DATA_DIR, "data.json")          # participants, tirages, questionnaires
+MSG  = File.join(DATA_DIR, "messages.json")      # bulles de messages sur les photos
+ACC  = File.join(DATA_DIR, "accounts.json")      # comptes (code PIN haché) et sessions
+NUM  = File.join(DATA_DIR, "numeros.txt")        # numéros autorisés + code PIN maître
 HTML = File.join(DIR, "secret-santa.html")
 LOCK = Mutex.new
 TEST_MODE = ENV["TEST"] == "1"   # TEST=1 ruby server.rb : connexion sans numéro de téléphone (pour tester)
@@ -24,6 +32,10 @@ rescue
 end
 
 $state    = load_json(DATA, { "names" => [], "draws" => {}, "answers" => {}, "code" => "" })
+if $state["names"].to_a.empty? && ENV["NAMES"] && !ENV["NAMES"].strip.empty?
+  $state = { "names" => ENV["NAMES"].split(/[,;|\n]/).map(&:strip).reject(&:empty?).uniq, "draws" => {}, "answers" => {}, "custom_questions" => [], "code" => "" }
+  File.write(DATA, JSON.generate($state))
+end
 $messages = load_json(MSG, {})
 $acc      = load_json(ACC, { "accounts" => {}, "sessions" => {} })
 $acc["sessions"].reject! { |_, k| k.to_s.start_with?("test:") } unless TEST_MODE   # sessions de test périmées
@@ -41,7 +53,8 @@ end
 def read_numbers
   allowed = {}
   master = nil
-  File.readlines(NUM, encoding: "UTF-8").each do |l|
+  lines = ENV["NUMEROS"] ? ENV["NUMEROS"].split(/[\n|]/) : File.readlines(NUM, encoding: "UTF-8")
+  lines.each do |l|
     l = l.strip
     next if l.empty? || l.start_with?("#")
     a, b = l.split(/[;\t]/, 2).map { |x| x.to_s.strip }
@@ -54,9 +67,10 @@ def read_numbers
       allowed[k] = a if k && !a.empty?
     end
   end
+  master = ENV["PIN_MAITRE"] if ENV["PIN_MAITRE"] && !ENV["PIN_MAITRE"].empty?
   [allowed, master]
 rescue Errno::ENOENT
-  [{}, nil]
+  [{}, ENV["PIN_MAITRE"]]
 end
 
 def canonical_name(n)
@@ -84,12 +98,19 @@ def current_user(req)
   acct ? { key: key, name: acct["name"] } : nil
 end
 
+# Derrière le proxy de l'hébergeur : X-Forwarded-Proto / X-Forwarded-For (dernière valeur = ajoutée par le proxy)
+def https?(req); req["X-Forwarded-Proto"].to_s.split(",").last.to_s.strip == "https" || ENV["FORCE_SECURE"] == "1"; end
+def client_ip(req)
+  xff = req["X-Forwarded-For"].to_s.split(",").last.to_s.strip
+  (ENV["BEHIND_PROXY"] == "1" || ENV["RENDER"] || ENV["FLY_APP_NAME"]) && !xff.empty? ? xff : req.peeraddr[3]
+end
+
 def start_session(res, key, remember = true)
   token = SecureRandom.hex(24)
   $acc["sessions"][token] = key
   save_acc
   age = remember ? "; Max-Age=#{60 * 60 * 24 * 90}" : ""   # sans rester connecté : cookie supprimé à la fermeture
-  res["Set-Cookie"] = "ss_token=#{token}; Path=/; HttpOnly; SameSite=Lax#{age}"
+  res["Set-Cookie"] = "ss_token=#{token}; Path=/; HttpOnly; SameSite=Lax#{age}#{$secure_cookie ? "; Secure" : ""}"
 end
 
 # Anti-force-brute : 5 échecs => blocage 60 s (par numéro et par adresse IP)
@@ -145,6 +166,7 @@ def route(server, path, auth: true, &blk)
   server.mount_proc(path) do |req, res|
     LOCK.synchronize do
       user = current_user(req)
+      $secure_cookie = https?(req)
       if auth && !user
         next reply(res, 401, { error: "Connexion requise.", configured: !$state["names"].empty?, test: TEST_MODE, names: (TEST_MODE ? $state["names"] : nil) })
       end
@@ -159,7 +181,7 @@ server.mount_proc("/") do |req, res|
 end
 
 # Les photos ne sont servies qu'aux personnes connectées
-photos = WEBrick::HTTPServlet::FileHandler.new(server, File.join(DIR, "photos"))
+photos = WEBrick::HTTPServlet::FileHandler.new(server, PHOTOS_DIR)
 server.mount_proc("/photos") do |req, res|
   if current_user(req)
     photos.service(req, res)
@@ -173,7 +195,7 @@ route(server, "/api/me") { |req, res, user| reply(res, 200, { name: user[:name] 
 
 route(server, "/api/register", auth: false) do |req, res, _|
   d = body_json(req)
-  key = phone_key(d["phone"]); pin = d["pin"].to_s; ip = "ip:#{req.peeraddr[3]}"
+  key = phone_key(d["phone"]); pin = d["pin"].to_s; ip = "ip:#{client_ip(req)}"
   next reply(res, 409, { error: "Le tirage n'est pas encore configuré." }) if $state["names"].empty?
   next reply(res, 429, { error: "Trop d'essais, réessaie dans une minute." }) if locked?(ip) || (key && locked?(key))
   next reply(res, 400, { error: "Le code PIN doit faire 4 chiffres." }) unless pin =~ /\A\d{4}\z/
@@ -194,7 +216,7 @@ end
 
 route(server, "/api/login", auth: false) do |req, res, _|
   d = body_json(req)
-  key = phone_key(d["phone"]); pin = d["pin"].to_s; ip = "ip:#{req.peeraddr[3]}"
+  key = phone_key(d["phone"]); pin = d["pin"].to_s; ip = "ip:#{client_ip(req)}"
   next reply(res, 429, { error: "Trop d'essais, réessaie dans une minute." }) if locked?(ip) || (key && locked?(key))
   acct = key && $acc["accounts"][key]
   _allowed, master = read_numbers
@@ -300,7 +322,7 @@ end
 
 # ---------- Souvenirs ----------
 route(server, "/api/gallery") do |req, res, _|
-  files = Dir.glob(File.join(DIR, "photos", "souvenirs", "*.{jpg,jpeg,png,webp}")).sort.map { |f| "photos/souvenirs/" + File.basename(f) }
+  files = Dir.glob(File.join(PHOTOS_DIR, "souvenirs", "*.{jpg,jpeg,png,webp}")).sort.map { |f| "photos/souvenirs/" + File.basename(f) }
   reply(res, 200, { photos: files })
 end
 
@@ -310,7 +332,7 @@ route(server, "/api/upload") do |req, res, _|
   next reply(res, 400, { error: "Fichier vide." }) if data.empty?
   next reply(res, 413, { error: "Photo trop lourde (8 Mo max)." }) if data.bytesize > 8 * 1024 * 1024
   next reply(res, 400, { error: "Format non supporté (JPEG attendu)." }) unless data.byteslice(0, 3) == "\xFF\xD8\xFF".b
-  dir = File.join(DIR, "photos", "souvenirs")
+  dir = File.join(PHOTOS_DIR, "souvenirs")
   Dir.mkdir(dir) unless Dir.exist?(dir)
   name = "u#{Time.now.to_i}-#{rand(36**4).to_s(36)}.jpg"
   File.binwrite(File.join(dir, name), data)
@@ -323,7 +345,7 @@ route(server, "/api/messages") do |req, res, user|
     photo = d["photo"].to_s
     text = d["text"].to_s.strip
     author = d["author"].to_s.strip[0, 30]
-    ok_path = photo =~ %r{\Aphotos/souvenirs/[\w.\-]+\.(jpe?g|png|webp)\z} && File.exist?(File.join(DIR, photo))
+    ok_path = photo =~ %r{\Aphotos/souvenirs/[\w.\-]+\.(jpe?g|png|webp)\z} && File.exist?(File.join(DATA_DIR, photo))
     next reply(res, 400, { error: "Photo inconnue." }) unless ok_path
     next reply(res, 400, { error: "Message vide." }) if text.empty?
     next reply(res, 400, { error: "140 caractères maximum." }) if text.length > 140
@@ -351,7 +373,7 @@ end
 
 route(server, "/api/admin", auth: false) do |req, res, _|
   next reply(res, 405, { error: "POST uniquement." }) unless req.request_method == "POST"
-  ip = "admin:#{req.peeraddr[3]}"
+  ip = "admin:#{client_ip(req)}"
   next reply(res, 429, { error: "Trop d'essais, réessaie dans une minute." }) if locked?(ip)
   _allowed, master = read_numbers
   pin = body_json(req)["pin"].to_s
@@ -373,7 +395,7 @@ route(server, "/api/admin", auth: false) do |req, res, _|
   end
   questions = BASE_QUESTIONS.map { |id, label| { id: id, label: label } } +
               custom.map { |q| { id: q["id"], label: q["text"] } }
-  photos = Dir.glob(File.join(DIR, "photos", "souvenirs", "*.{jpg,jpeg,png,webp}")).map { |f| File.basename(f) }
+  photos = Dir.glob(File.join(PHOTOS_DIR, "souvenirs", "*.{jpg,jpeg,png,webp}")).map { |f| File.basename(f) }
   msgs = $messages.values.flatten
   reply(res, 200, {
     stats: {
